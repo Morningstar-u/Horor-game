@@ -164,22 +164,28 @@ def wrap_alpha_mask(mat, cutoff: float):
 
 
 def downscale_image_safe(img, max_dim: int, tmp_dir: Path) -> str:
+    from PIL import Image
     w, h = img.size[0], img.size[1]
     if w <= 0 or h <= 0 or max(w, h) <= max_dim:
         return f"{img.name}: keep {w}x{h}"
+    src = Path(bpy.path.abspath(img.filepath)) if img.filepath else None
+    if not src or not src.is_file():
+        return f"{img.name}: skip missing"
     sc = max_dim / float(max(w, h))
     nw, nh = max(4, int(round(w * sc))), max(4, int(round(h * sc)))
     cs = img.colorspace_settings.name
-    img.scale(nw, nh)
     tmp_dir.mkdir(parents=True, exist_ok=True)
     fn = img.name.replace("/", "_").replace("\\", "_")
     out_p = tmp_dir / (fn if fn.lower().endswith(".png") else fn + ".png")
+    resamp = getattr(Image, "Resampling", Image).LANCZOS
+    with Image.open(src) as pim:
+        pim.resize((nw, nh), resamp).save(out_p, "PNG")
     img.filepath_raw = img.filepath = str(out_p)
-    img.file_format = "PNG"
-    img.save()
-    img.pack()
+    img.reload()
     img.colorspace_settings.name = cs
+    img.pack()
     return f"{img.name}: {w}x{h}->{nw}x{nh}"
+
 
 
 def png_has_alpha_stats(img) -> str:
