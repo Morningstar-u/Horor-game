@@ -18,10 +18,6 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Run deep focused inspection
-        run: blender --background --python tools/inspect_deep.py -- /tmp/assets_extracted reports/deep_report.txt
-
-
       - name: Install tools (7z, Blender)
         run: |
           sudo apt-get update -qq
@@ -58,8 +54,20 @@ jobs:
       - name: Inspect BLEND files (Blender headless)
         run: blender --background --python tools/inspect_blender.py -- /tmp/assets_extracted reports/blend_report.json reports/summary.md
 
+      - name: Run deep focused inspection
+        run: blender --background --python tools/inspect_deep.py -- /tmp/assets_extracted reports/deep_report.txt
+
       - name: Publish text summary
-        run: cat reports/summary.md >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          {
+            echo "## Deep Report"
+            echo ""
+            echo '```text'
+            cat reports/deep_report.txt
+            echo '```'
+            echo ""
+            cat reports/summary.md
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload inspection reports
         uses: actions/upload-artifact@v4
