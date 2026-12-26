@@ -1,0 +1,59 @@
+name: Build Android APK
+on:
+  workflow_dispatch:
+  push:
+    paths: ['app/**', 'android/**', '.github/workflows/build_apk.yml']
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch header libs (cgltf, stb_image)
+        run: |
+          mkdir -p app/third_party build/logs
+          curl -fsSL https://raw.githubusercontent.com/jkuhlmann/cgltf/master/cgltf.h -o app/third_party/cgltf.h
+          curl -fsSL https://raw.githubusercontent.com/nothings/stb/master/stb_image.h -o app/third_party/stb_image.h
+          ls -lh app/third_party/
+      - name: Locate Android SDK & NDK
+        id: sdk
+        run: |
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          BT="$(ls -1d "$SDK/build-tools/"* | sort -V | tail -n1)"
+          PLAT="$(ls -1d "$SDK/platforms/android-"* | sort -V | tail -n1)"
+          NDK="$(ls -1d "$SDK/ndk/"* 2>/dev/null | sort -V | tail -n1 || true)"
+          if [ -z "$NDK" ]; then (yes || true) | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true; "$SDK/cmdline-tools/latest/bin/sdkmanager" "ndk;27.0.12077973"; NDK="$SDK/ndk/27.0.12077973"; fi
+          which ninja >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends ninja-build)
+          echo "bt=$BT" >> "$GITHUB_OUTPUT"; echo "plat=$PLAT" >> "$GITHUB_OUTPUT"; echo "ndk=$NDK" >> "$GITHUB_OUTPUT"
+          echo "SDK=$SDK | BT=$BT | PLAT=$PLAT | NDK=$NDK"
+      - name: Build native C++ libhororgame.so (arm64-v8a)
+        run: |
+          cmake -S app -B build/native -G Ninja -DCMAKE_TOOLCHAIN_FILE="${{ steps.sdk.outputs.ndk }}/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24 -DCMAKE_BUILD_TYPE=Release 2>&1 | tee build/logs/cmake.txt
+          cmake --build build/native --parallel 2>&1 | tee -a build/logs/cmake.txt
+      - name: Compile Java & package APK
+        run: |
+          mkdir -p build/classes build/dex build/pkg/lib/arm64-v8a
+          javac -source 1.8 -target 1.8 -cp "${{ steps.sdk.outputs.plat }}/android.jar" -d build/classes android/src/com/hororgame/app/MainActivity.java
+          "${{ steps.sdk.outputs.bt }}/d8" --lib "${{ steps.sdk.outputs.plat }}/android.jar" --min-api 24 --output build/dex build/classes/com/hororgame/app/*.class
+          "${{ steps.sdk.outputs.bt }}/aapt2" link -I "${{ steps.sdk.outputs.plat }}/android.jar" --manifest android/AndroidManifest.xml -A assets/built -0 glb -o build/unsigned.apk --auto-add-overlay
+          cp build/dex/classes.dex build/pkg/
+          cp build/native/libhororgame.so build/pkg/lib/arm64-v8a/
+          (cd build/pkg && zip -qr ../unsigned.apk classes.dex lib/)
+          "${{ steps.sdk.outputs.bt }}/zipalign" -p -f 4 build/unsigned.apk build/aligned.apk
+          keytool -genkeypair -keystore build/debug.jks -storepass android -keypass android -alias debug -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=HororKonbini" -noprompt
+          "${{ steps.sdk.outputs.bt }}/apksigner" sign --ks build/debug.jks --ks-pass pass:android --key-pass pass:android --out build/horor-konbini-v0.1.apk build/aligned.apk
+          "${{ steps.sdk.outputs.bt }}/apksigner" verify build/horor-konbini-v0.1.apk
+          ls -lh build/horor-konbini-v0.1.apk
+      - name: Publish summary
+        if: always()
+        run: |
+          { echo "## APK Build Summary"; echo '```text'
+            [ -f build/horor-konbini-v0.1.apk ] && ls -lh build/horor-konbini-v0.1.apk || echo "APK gagal — cek log di bawah:"
+            [ -s build/logs/cmake.txt ] && tail -n 60 build/logs/cmake.txt
+            echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: horor-konbini-v0.1-apk
+          path: |
+            build/horor-konbini-v0.1.apk
+            build/logs/
