@@ -12,8 +12,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check Python syntax
         run: mkdir -p reports && python3 -m py_compile tools/prepare_assets.py > reports/syntax_log.txt 2>&1
-      - name: Install tools (7z, Blender)
-        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends p7zip-full blender
+      - name: Install tools (7z, Blender, deps)
+        run: sudo apt-get update -qq && sudo apt-get install -y p7zip-full blender python3-numpy python3-pil && blender --background --python-exit-code 1 --python-expr "import numpy, PIL" > reports/blender_log.txt 2>&1
       - name: Extract raw archives
         run: |
           rm -rf /tmp/assets_extracted assets/built
