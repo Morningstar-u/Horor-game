@@ -21,13 +21,15 @@ jobs:
           mkdir -p /tmp/assets_extracted assets/built reports
           shopt -s nullglob
           for f in assets/raw/*; do
-            base="$(basename "$f")"
             case "$f" in
-              *.7z|*.7Z|*.zip|*.ZIP)
-                mkdir -p "/tmp/assets_extracted/${base%.*}"
-                7z x -y -o"/tmp/assets_extracted/${base\%.*}" "$f" > /dev/null ;;
+              *.7z|*.7Z) stem="$(basename "$f" .7z)"; stem="$(basename "$stem" .7Z)" ;;
+              *.zip|*.ZIP) stem="$(basename "$f" .zip)"; stem="$(basename "$stem" .ZIP)" ;;
+              *) continue ;;
             esac
+            mkdir -p "/tmp/assets_extracted/$stem"
+            7z x -y -o"/tmp/assets_extracted/$stem" "$f" > /dev/null
           done
+
       - name: Run asset prep & rigging pipeline
         run: blender --background --python tools/prepare_assets.py -- /tmp/assets_extracted assets/built reports/prep_report.txt
       - name: Verify exported GLBs
