@@ -1,0 +1,65 @@
+name: Inspect Assets Topology
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'assets/raw/**'
+      - 'tools/inspect_*.py'
+      - '.github/workflows/inspect_assets.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install tools (7z, Blender)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends p7zip-full blender
+          blender --version
+
+      - name: Extract archives in assets/raw
+        run: |
+          rm -rf /tmp/assets_extracted reports
+          mkdir -p /tmp/assets_extracted/raw_direct reports
+          shopt -s nullglob
+          for f in assets/raw/*; do
+            base="$(basename "$f")"
+            case "$f" in
+              *.7z|*.7Z|*.zip|*.ZIP)
+                dest="/tmp/assets_extracted/${base%.*}"
+                mkdir -p "$dest"
+                7z x -y -o"$dest" "$f" > /dev/null
+                ;;
+              *.glb|*.GLB|*.gltf|*.GLTF|*.blend|*.BLEND|*.fbx|*.FBX|*.obj|*.OBJ)
+                cp -- "$f" /tmp/assets_extracted/raw_direct/
+                ;;
+            esac
+          done
+          find /tmp/assets_extracted -type f -printf "%P\t%k KB\n" | sort > reports/folder_manifest.txt
+          echo "# Ringkasan Inspeksi Aset" > reports/summary.md
+          echo "" >> reports/summary.md
+          echo "Total file hasil ekstrak: $(wc -l < reports/folder_manifest.txt)" >> reports/summary.md
+          echo "" >> reports/summary.md
+
+      - name: Inspect GLB files (raw glTF 2.0)
+        run: python3 tools/inspect_glb.py /tmp/assets_extracted reports/glb_report.json reports/summary.md
+
+      - name: Inspect BLEND files (Blender headless)
+        run: blender --background --python tools/inspect_blender.py -- /tmp/assets_extracted reports/blend_report.json reports/summary.md
+
+      - name: Publish text summary
+        run: cat reports/summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload inspection reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: asset-inspection-reports
+          path: reports/
+          retention-days: 14
