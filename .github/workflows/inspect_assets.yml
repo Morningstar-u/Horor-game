@@ -1,77 +1,59 @@
-name: Inspect Assets Topology
-
+name: Build Android APK
 on:
   workflow_dispatch:
   push:
-    paths:
-      - 'assets/raw/**'
-      - 'tools/inspect_*.py'
-      - '.github/workflows/inspect_assets.yml'
-
-permissions:
-  contents: read
-
+    paths: ['app/**', 'android/**', '.github/workflows/build_apk.yml']
 jobs:
-  inspect:
+  apk:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install tools (7z, Blender)
+      - uses: actions/checkout@v4
+      - name: Fetch header libs (cgltf, stb_image)
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends p7zip-full blender
-          blender --version
-
-      - name: Extract archives in assets/raw
+          mkdir -p app/third_party build/logs
+          curl -fsSL https://raw.githubusercontent.com/jkuhlmann/cgltf/master/cgltf.h -o app/third_party/cgltf.h
+          curl -fsSL https://raw.githubusercontent.com/nothings/stb/master/stb_image.h -o app/third_party/stb_image.h
+          ls -lh app/third_party/
+      - name: Locate Android SDK & NDK
+        id: sdk
         run: |
-          rm -rf /tmp/assets_extracted reports
-          mkdir -p /tmp/assets_extracted/raw_direct reports
-          shopt -s nullglob
-          for f in assets/raw/*; do
-            base="$(basename "$f")"
-            case "$f" in
-              *.7z|*.7Z|*.zip|*.ZIP)
-                dest="/tmp/assets_extracted/${base%.*}"
-                mkdir -p "$dest"
-                7z x -y -o"$dest" "$f" > /dev/null
-                ;;
-              *.glb|*.GLB|*.gltf|*.GLTF|*.blend|*.BLEND|*.fbx|*.FBX|*.obj|*.OBJ)
-                cp -- "$f" /tmp/assets_extracted/raw_direct/
-                ;;
-            esac
-          done
-          find /tmp/assets_extracted -type f -printf "%P\t%k KB\n" | sort > reports/folder_manifest.txt
-          echo "# Ringkasan Inspeksi Aset" > reports/summary.md
-          echo "" >> reports/summary.md
-          echo "Total file hasil ekstrak: $(wc -l < reports/folder_manifest.txt)" >> reports/summary.md
-          echo "" >> reports/summary.md
-
-      - name: Inspect GLB files (raw glTF 2.0)
-        run: python3 tools/inspect_glb.py /tmp/assets_extracted reports/glb_report.json reports/summary.md
-
-      - name: Inspect BLEND files (Blender headless)
-        run: blender --background --python tools/inspect_blender.py -- /tmp/assets_extracted reports/blend_report.json reports/summary.md
-
-      - name: Run deep focused inspection
-        run: blender --background --python tools/inspect_deep.py -- /tmp/assets_extracted reports/deep_report.txt
-
-      - name: Publish text summary
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          BT="$(ls -1d "$SDK/build-tools/"* | sort -V | tail -n1)"
+          PLAT="$(ls -1d "$SDK/platforms/android-"* | sort -V | tail -n1)"
+          NDK="$(ls -1d "$SDK/ndk/"* 2>/dev/null | sort -V | tail -n1 || true)"
+          if [ -z "$NDK" ]; then (yes || true) | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true; "$SDK/cmdline-tools/latest/bin/sdkmanager" "ndk;27.0.12077973"; NDK="$SDK/ndk/27.0.12077973"; fi
+          which ninja >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends ninja-build)
+          echo "bt=$BT" >> "$GITHUB_OUTPUT"; echo "plat=$PLAT" >> "$GITHUB_OUTPUT"; echo "ndk=$NDK" >> "$GITHUB_OUTPUT"
+          echo "SDK=$SDK | BT=$BT | PLAT=$PLAT | NDK=$NDK"
+      - name: Build native C++ libhororgame.so (arm64-v8a)
         run: |
-          {
-            echo "## Deep Report"
-            echo ""
-            echo '```text'
-            cat reports/deep_report.txt
-            echo '```'
-            echo ""
-            cat reports/summary.md
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload inspection reports
-        uses: actions/upload-artifact@v4
+          cmake -S app -B build/native -G Ninja -DCMAKE_TOOLCHAIN_FILE="${{ steps.sdk.outputs.ndk }}/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24 -DCMAKE_BUILD_TYPE=Release 2>&1 | tee build/logs/cmake.txt
+          cmake --build build/native --parallel 2>&1 | tee -a build/logs/cmake.txt
+      - name: Compile Java & package APK
+        run: |
+          mkdir -p build/classes build/dex build/pkg/lib/arm64-v8a
+          javac -source 1.8 -target 1.8 -cp "${{ steps.sdk.outputs.plat }}/android.jar" -d build/classes android/src/com/hororgame/app/MainActivity.java
+          "${{ steps.sdk.outputs.bt }}/d8" --lib "${{ steps.sdk.outputs.plat }}/android.jar" --min-api 24 --output build/dex build/classes/com/hororgame/app/*.class
+          "${{ steps.sdk.outputs.bt }}/aapt2" link -I "${{ steps.sdk.outputs.plat }}/android.jar" --manifest android/AndroidManifest.xml -A assets/built -0 glb -o build/unsigned.apk --auto-add-overlay
+          cp build/dex/classes.dex build/pkg/
+          cp build/native/libhororgame.so build/pkg/lib/arm64-v8a/
+          (cd build/pkg && zip -qr ../unsigned.apk classes.dex lib/)
+          "${{ steps.sdk.outputs.bt }}/zipalign" -p -f 4 build/unsigned.apk build/aligned.apk
+          keytool -genkeypair -keystore build/debug.jks -storepass android -keypass android -alias debug -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=HororKonbini" -noprompt
+          "${{ steps.sdk.outputs.bt }}/apksigner" sign --ks build/debug.jks --ks-pass pass:android --key-pass pass:android --out build/horor-konbini-v0.1.apk build/aligned.apk
+          "${{ steps.sdk.outputs.bt }}/apksigner" verify build/horor-konbini-v0.1.apk
+          ls -lh build/horor-konbini-v0.1.apk
+      - name: Publish summary
+        if: always()
+        run: |
+          { echo "## APK Build Summary"; echo '```text'
+            [ -f build/horor-konbini-v0.1.apk ] && ls -lh build/horor-konbini-v0.1.apk || echo "APK gagal — cek log di bawah:"
+            [ -s build/logs/cmake.txt ] && tail -n 60 build/logs/cmake.txt
+            echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: asset-inspection-reports
-          path: reports/
-          retention-days: 14
+          name: horor-konbini-v0.1-apk
+          path: |
+            build/horor-konbini-v0.1.apk
+            build/logs/
