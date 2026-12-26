@@ -18,6 +18,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Run deep focused inspection
+        run: blender --background --python tools/inspect_deep.py -- /tmp/assets_extracted reports/deep_report.txt
+
+
       - name: Install tools (7z, Blender)
         run: |
           sudo apt-get update -qq
