@@ -88,13 +88,9 @@
   },
   "meshes": [
     "Linda_Body",
-    "Linda_Eye_L",
-    "Linda_Eye_R",
     "Linda_Face",
     "Linda_Hair",
-    "Linda_Tas_Equipped",
-    "Linda_Teeth_Lower",
-    "Linda_Teeth_Upper"
+    "Linda_Tas_Equipped"
   ],
   "optional_equipped_mesh": "Linda_Tas_Equipped",
   "hand_socket_bone": "00_linda_tangan_kanan",
@@ -131,19 +127,19 @@
       "file": "pickup_hp.glb",
       "dims_gltf": [
         0.1026,
-        0.0874,
-        0.1203
+        0.0873,
+        0.1202
       ],
       "bbox_gltf": {
         "min": [
-          -0.6073,
-          0.9813,
-          0.1953
+          -0.0513,
+          0.0,
+          -0.0601
         ],
         "max": [
-          -0.5047,
-          1.0687,
-          0.3156
+          0.0513,
+          0.0873,
+          0.0601
         ]
       }
     },
@@ -156,14 +152,14 @@
       ],
       "bbox_gltf": {
         "min": [
-          -0.111,
-          0.7743,
-          -0.1522
+          -0.1943,
+          0.0,
+          -0.1776
         ],
         "max": [
-          0.2776,
-          1.4856,
-          0.203
+          0.1943,
+          0.7113,
+          0.1776
         ]
       }
     }
