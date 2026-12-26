@@ -1,0 +1,65 @@
+name: Prepare Built Assets
+on:
+  workflow_dispatch:
+  push:
+    paths: ['tools/prepare_assets.py', '.github/workflows/prepare_assets.yml']
+permissions:
+  contents: write
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools (7z, Blender)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends p7zip-full blender
+          blender --version
+      - name: Extract raw archives
+        run: |
+          rm -rf /tmp/assets_extracted assets/built reports
+          mkdir -p /tmp/assets_extracted assets/built reports
+          shopt -s nullglob
+          for f in assets/raw/*; do
+            base="$(basename "$f")"
+            case "$f" in
+              *.7z|*.7Z|*.zip|*.ZIP)
+                mkdir -p "/tmp/assets_extracted/${base%.*}"
+                7z x -y -o"/tmp/assets_extracted/${base\%.*}" "$f" > /dev/null ;;
+            esac
+          done
+      - name: Run asset prep & rigging pipeline
+        run: blender --background --python tools/prepare_assets.py -- /tmp/assets_extracted assets/built reports/prep_report.txt
+      - name: Verify exported GLBs
+        run: |
+          python3 tools/inspect_glb.py assets/built reports/built_glb_report.json reports/built_verify.md
+          python3 - <<'PY' >> reports/prep_report.txt
+          import json
+          from pathlib import Path
+          data = json.loads(Path("reports/built_glb_report.json").read_text(encoding="utf-8"))
+          print("\n=== 4. VERIFIED EXPORTED GLBs ===")
+          for r in data:
+              c = r["counts"]
+              na = [f"{m['name']}({m['alphaMode']},ds={m['doubleSided']})" for m in r["materials"] if m["alphaMode"] != "OPAQUE" or m["doubleSided"]]
+              an = [f"{a['name']}({a['duration_sec']}s,{a['channel_count']}ch)" for a in r["animations"]]
+              sk = [f"{s['name']}({s['joint_count']}j)" for s in r["skins"]]
+              print(f"\n[{r['file']}] {r['size_mb']} MB | {c['triangles']:,} tris | {c['nodes']} nodes | {c['images']} imgs")
+              print(f"  skins: {sk}\n  anims: {an}\n  non-opaque/ds ({len(na)}): {na[:20]}")
+          PY
+      - name: Publish text summary
+        run: |
+          { echo "## Built Assets Report"; echo ""; echo '```text'; cat reports/prep_report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Commit assets/built to repository
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add assets/built
+          git diff --cached --quiet || (git commit -m "chore: generate built GLBs and manifests" && git push)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: built-game-assets
+          path: |
+            assets/built/
+            reports/prep_report.txt
+            reports/built_glb_report.json
+          retention-days: 14
