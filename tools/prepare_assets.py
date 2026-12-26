@@ -31,8 +31,7 @@ for _b in ("alis", "kedip", "pipi", "mulut"):
         LINDA_PARENT_MAP[f"00_linda_{_b}_{_s}"] = "00_linda_kepala"
 LINDA_PARENT_MAP["00_linda_bibir_atas"] = "00_linda_kepala"
 for _i in range(1, 5):
-    _p = "00_linda_kepala" if _i == 1 else f"00_linda_rambut_kanan{_i - 1}"
-    LINDA_PARENT_MAP[f"00_linda_rambut_kanan{_i}"] = _p
+    LINDA_PARENT_MAP[f"00_linda_rambut_kanan{_i}"] = "00_linda_kepala" if _i == 1 else f"00_linda_rambut_kanan{_i - 1}"
 for _s in ("kiri", "kanan"):
     LINDA_PARENT_MAP.update({
         f"00_linda_paha_{_s}": "00_linda_pinggul",
@@ -88,71 +87,72 @@ for _s in ("kiri", "kanan"):
         PRIMARY_TAIL_CHILD[f"00_linda_{_f}_{_s}2"] = f"00_linda_{_f}_{_s}3"
 
 
-def filter_gltf_kwargs(desired: dict) -> dict:
+def export_glb(path: Path, **overrides):
+    base = {
+        "filepath": str(path.resolve()), "export_format": "GLB", "use_selection": True,
+        "export_yup": True, "export_apply": False, "export_texcoords": True,
+        "export_normals": True, "export_materials": "EXPORT", "export_animations": False,
+    }
+    base.update(overrides)
     valid = set(bpy.ops.export_scene.gltf.get_rna_type().properties.keys())
-    return {k: v for k, v in desired.items() if k in valid}
+    bpy.ops.export_scene.gltf(**{k: v for k, v in base.items() if k in valid})
 
 
-def world_bbox_blender(obj):
-    corners = [obj.matrix_world @ Vector(c) for c in obj.bound_box]
-    mn = Vector((min(v.x for v in corners), min(v.y for v in corners), min(v.z for v in corners)))
-    mx = Vector((max(v.x for v in corners), max(v.y for v in corners), max(v.z for v in corners)))
-    return mn, mx
+def world_bbox(obj):
+    cs = [obj.matrix_world @ Vector(c) for c in obj.bound_box]
+    return (
+        Vector((min(v.x for v in cs), min(v.y for v in cs), min(v.z for v in cs))),
+        Vector((max(v.x for v in cs), max(v.y for v in cs), max(v.z for v in cs))),
+    )
 
 
 def bbox_b2g(mn: Vector, mx: Vector):
-    gmin = [round(mn.x, 4), round(mn.z, 4), round(-mx.y, 4)]
-    gmax = [round(mx.x, 4), round(mx.z, 4), round(-mn.y, 4)]
-    return gmin, gmax
+    return [round(mn.x, 4), round(mn.z, 4), round(-mx.y, 4)], [round(mx.x, 4), round(mx.z, 4), round(-mn.y, 4)]
 
 
-def find_principled_bsdf(mat):
-    if not mat or not getattr(mat, "use_nodes", False) or not mat.node_tree:
+def get_bsdf(mat):
+    if not mat or not getattr(mat, "node_tree", None):
         return None
-    for n in mat.node_tree.nodes:
-        if n.type == "BSDF_PRINCIPLED":
-            return n
-    return None
+    return next((n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
 
 
 def force_opaque(mat, double_sided: bool = False):
-    bsdf = find_principled_bsdf(mat)
-    if bsdf and (alpha_in := bsdf.inputs.get("Alpha")):
-        for lk in list(alpha_in.links):
+    bsdf = get_bsdf(mat)
+    if bsdf and (al := bsdf.inputs.get("Alpha")):
+        for lk in list(al.links):
             mat.node_tree.links.remove(lk)
-        alpha_in.default_value = 1.0
+        al.default_value = 1.0
     mat.use_backface_culling = not double_sided
     if hasattr(mat, "blend_method"):
         try:
             mat.blend_method = "OPAQUE"
         except Exception:
             pass
-def wrap_alpha_mask(mat, cutoff: float):
-    bsdf = find_principled_bsdf(mat)
-    if not bsdf or not (alpha_in := bsdf.inputs.get("Alpha")):
+def wrap_alpha_mask(mat, cutoff: float) -> str:
+    bsdf = get_bsdf(mat)
+    if not bsdf or not (al := bsdf.inputs.get("Alpha")):
         return "no_bsdf_or_alpha"
     nt = mat.node_tree
-    if alpha_in.is_linked:
-        src = alpha_in.links[0].from_socket
+    if al.is_linked:
+        src = al.links[0].from_socket
         if src.node.type == "MATH" and src.node.operation == "GREATER_THAN":
             src.node.inputs[1].default_value = cutoff
             mat.use_backface_culling = False
             return f"updated_mask({cutoff})"
-        nt.links.remove(alpha_in.links[0])
+        nt.links.remove(al.links[0])
         m = nt.nodes.new("ShaderNodeMath")
         m.operation, m.inputs[1].default_value = "GREATER_THAN", cutoff
         nt.links.new(src, m.inputs[0])
-        nt.links.new(m.outputs[0], alpha_in)
+        nt.links.new(m.outputs[0], al)
         res = f"wrapped_mask({src.node.name}->{cutoff})"
     else:
-        bc_in = bsdf.inputs.get("Base Color")
-        if not (bc_in and bc_in.is_linked and bc_in.links[0].from_node.type == "TEX_IMAGE"):
+        bc = bsdf.inputs.get("Base Color")
+        if not (bc and bc.is_linked and bc.links[0].from_node.type == "TEX_IMAGE"):
             return "unlinked_no_tex"
-        tex = bc_in.links[0].from_node
         m = nt.nodes.new("ShaderNodeMath")
         m.operation, m.inputs[1].default_value = "GREATER_THAN", cutoff
-        nt.links.new(tex.outputs["Alpha"], m.inputs[0])
-        nt.links.new(m.outputs[0], alpha_in)
+        nt.links.new(bc.links[0].from_node.outputs["Alpha"], m.inputs[0])
+        nt.links.new(m.outputs[0], al)
         res = f"linked_bc_alpha({cutoff})"
     mat.use_backface_culling = False
     if hasattr(mat, "blend_method"):
@@ -163,7 +163,7 @@ def wrap_alpha_mask(mat, cutoff: float):
     return res
 
 
-def downscale_image_safe(img, max_dim: int, tmp_dir: Path) -> str:
+def downscale_image_pil(img, max_dim: int, tmp_dir: Path) -> str:
     from PIL import Image
     w, h = img.size[0], img.size[1]
     if w <= 0 or h <= 0 or max(w, h) <= max_dim:
@@ -187,15 +187,14 @@ def downscale_image_safe(img, max_dim: int, tmp_dir: Path) -> str:
     return f"{img.name}: {w}x{h}->{nw}x{nh}"
 
 
-
-def png_has_alpha_stats(img) -> str:
-    try:
-        if img.channels < 4 or img.size[0] == 0:
-            return f"ch={img.channels}"
-        al = list(img.pixels[:])[3::4]
-        return f"ch={img.channels}, amin={min(al):.3f}, amax={max(al):.3f}"
-    except Exception as e:
-        return f"err={e}"
+def used_images(objs: list) -> set:
+    imgs = set()
+    for o in objs:
+        for slot in o.material_slots:
+            nt = getattr(slot.material, "node_tree", None) if slot.material else None
+            if nt:
+                imgs.update(n.image for n in nt.nodes if n.type == "TEX_IMAGE" and n.image)
+    return imgs
 def export_static_pickup(src_obj, out_glb: Path, log: list) -> dict:
     dup = src_obj.copy()
     dup.data = src_obj.data.copy()
@@ -208,19 +207,15 @@ def export_static_pickup(src_obj, out_glb: Path, log: list) -> dict:
     dup.select_set(True)
     bpy.context.view_layer.objects.active = dup
     bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
-    mn, mx = world_bbox_blender(dup)
+    mn, mx = world_bbox(dup)
     off = Vector((-(mn.x + mx.x) * 0.5, -(mn.y + mx.y) * 0.5, -mn.z))
     for v in dup.data.vertices:
         v.co += off
     dup.data.update()
-    gmin, gmax = bbox_b2g(*world_bbox_blender(dup))
+    bpy.context.view_layer.update()
+    gmin, gmax = bbox_b2g(*world_bbox(dup))
     dims = [round(gmax[i] - gmin[i], 4) for i in range(3)]
-    kw = filter_gltf_kwargs({
-        "filepath": str(out_glb), "export_format": "GLB", "use_selection": True,
-        "export_yup": True, "export_apply": True, "export_texcoords": True,
-        "export_normals": True, "export_materials": "EXPORT", "export_animations": False,
-    })
-    bpy.ops.export_scene.gltf(**kw)
+    export_glb(out_glb, use_selection=True, export_apply=True)
     log.append(f"  Pickup {out_glb.name}: {out_glb.stat().st_size // 1024} KB, dims={dims}")
     md_data = dup.data
     bpy.data.objects.remove(dup, do_unlink=True)
@@ -230,24 +225,19 @@ def export_static_pickup(src_obj, out_glb: Path, log: list) -> dict:
 
 def collect_vg_stats(objs: list) -> dict:
     stats = {}
-    for obj in objs:
-        vg_names = {vg.index: vg.name for vg in obj.vertex_groups}
-        for v in obj.data.vertices:
-            co = obj.matrix_world @ v.co
+    for o in objs:
+        vgn = {vg.index: vg.name for vg in o.vertex_groups}
+        for v in o.data.vertices:
+            co = o.matrix_world @ v.co
             for g in v.groups:
-                nm = vg_names.get(g.group)
-                if not nm or g.weight <= 1e-5:
-                    continue
-                st = stats.setdefault(nm, {"sum": 0.0, "wpos": Vector((0, 0, 0)), "verts": {}, "count": 0})
-                w = float(g.weight)
-                st["sum"] += w
-                st["wpos"] += co * w
-                st["count"] += 1
-                st["verts"][(obj.name, v.index)] = (w, co)
-    return {
-        k: {"sum": s["sum"], "count": s["count"], "verts": s["verts"], "centroid": s["wpos"] / s["sum"]}
-        for k, s in stats.items() if s["sum"] > 0
-    }
+                nm = vgn.get(g.group)
+                if nm and g.weight > 1e-5:
+                    st = stats.setdefault(nm, {"sum": 0.0, "wpos": Vector((0, 0, 0)), "verts": {}})
+                    w = float(g.weight)
+                    st["sum"] += w
+                    st["wpos"] += co * w
+                    st["verts"][(o.name, v.index)] = (w, co)
+    return {k: {"verts": s["verts"], "centroid": s["wpos"] / s["sum"]} for k, s in stats.items() if s["sum"] > 0}
 
 
 def overlap_centroid(vg_stats: dict, a: str, b: str):
@@ -262,28 +252,14 @@ def overlap_centroid(vg_stats: dict, a: str, b: str):
         return None, 0
     pt = sum((sa["verts"][k][1] * min(sa["verts"][k][0], sb["verts"][k][0]) for k in common), Vector((0, 0, 0)))
     return pt / ws, len(common)
+
+
 def add_rigid_vg(obj, bone_name: str):
     obj.vertex_groups.clear()
     vg = obj.vertex_groups.new(name=bone_name)
     idx = list(range(len(obj.data.vertices)))
     if idx:
         vg.add(idx, 1.0, "REPLACE")
-
-
-def set_bone_world_deltas(arm_obj, rest_rots: dict, deltas: dict, locs: dict = None):
-    locs = locs or {}
-    applied = {}
-    for b in arm_obj.data.bones:
-        pb = arm_obj.pose.bones[b.name]
-        pb.rotation_mode = "QUATERNION"
-        rq = rest_rots[b.name]
-        qp = applied.get(b.parent.name if b.parent else None, Quaternion((1, 0, 0, 0)))
-        qd = deltas.get(b.name, qp)
-        pb.rotation_quaternion = (rq.inverted() @ (qp.inverted() @ qd) @ rq).normalized()
-        pb.location = ((qp @ rq).inverted().to_matrix() @ Vector(locs[b.name])) if b.name in locs else Vector((0, 0, 0))
-        applied[b.name] = qd
-
-
 def qx(a: float) -> Quaternion:
     return Quaternion((1.0, 0.0, 0.0), a)
 
@@ -294,6 +270,19 @@ def qy(a: float) -> Quaternion:
 
 def qz(a: float) -> Quaternion:
     return Quaternion((0.0, 0.0, 1.0), a)
+
+
+def set_bone_world_deltas(arm_obj, rest_rots: dict, deltas: dict, locs: dict = None):
+    locs, applied = locs or {}, {}
+    for b in arm_obj.data.bones:
+        pb = arm_obj.pose.bones[b.name]
+        pb.rotation_mode = "QUATERNION"
+        rq = rest_rots[b.name]
+        qp = applied.get(b.parent.name if b.parent else None, Quaternion((1, 0, 0, 0)))
+        qd = deltas.get(b.name, qp)
+        pb.rotation_quaternion = (rq.inverted() @ (qp.inverted() @ qd) @ rq).normalized()
+        pb.location = ((qp @ rq).inverted().to_matrix() @ Vector(locs[b.name])) if b.name in locs else Vector((0, 0, 0))
+        applied[b.name] = qd
 
 
 def make_pose_action(arm_obj, rest_rots: dict, name: str, nframes: int, eval_fn) -> dict:
@@ -320,137 +309,132 @@ def make_pose_action(arm_obj, rest_rots: dict, name: str, nframes: int, eval_fn)
 def build_base_arms(dl: float = 1.24, dr: float = -1.24, ef: float = 0.22) -> dict:
     ql, qr = qy(dl), qy(dr)
     tl, tr = qx(-ef) @ ql, qx(-ef) @ qr
-    return {
+    d = {
         "00_linda_bisep_kiri": ql, "00_linda_bisep_kiri_twist": ql,
         "00_linda_trisep_kiri": tl, "00_linda_tangan_kiri_twist": tl, "00_linda_tangan_kiri": tl,
         "00_linda_bisep_kanan": qr, "00_linda_bisep_kanan_twist": qr,
         "00_linda_trisep_kanan": tr, "00_linda_tangan_kanan_twist": tr, "00_linda_tangan_kanan": tr,
     }
-def propagate_idle_fingers(d: dict):
     for side, sgn in (("kiri", 1.0), ("kanan", -1.0)):
-        hq = d.get(f"00_linda_tangan_{side}", Quaternion((1, 0, 0, 0)))
+        hq = d[f"00_linda_tangan_{side}"]
         for fg, c in (("jempol", 0.16), ("telunjuk", 0.20), ("jari_tengah", 0.26), ("jari_manis", 0.30), ("kelingking", 0.34)):
             q1 = qy(sgn * c * 0.5) @ hq
             q2 = qy(sgn * c * 0.8) @ q1
             q3 = qy(sgn * c * 0.6) @ q2
             d[f"00_linda_{fg}_{side}1"], d[f"00_linda_{fg}_{side}2"], d[f"00_linda_{fg}_{side}3"] = q1, q2, q3
+    return d
+def eval_idle(t: float):
+    ph = t * 2.0 * math.pi
+    d = build_base_arms(1.24, -1.24, 0.22)
+    br, sw, hs = math.sin(ph) * 0.018, math.sin(ph * 0.5) * 0.012, math.sin(ph - 0.8) * 0.035
+    d["00_linda_perut"] = qx(br * 0.4) @ qy(sw * 0.5)
+    d["00_linda_dada"] = qx(br) @ qy(sw)
+    d["00_linda_leher"] = qx(-br * 0.3) @ qz(math.sin(ph) * 0.025)
+    d["00_linda_kepala"] = qx(math.sin(ph - 0.4) * 0.02) @ qz(math.sin(ph * 0.5) * 0.04)
+    d["00_linda_kuncir1"] = qx(hs) @ qy(sw * 0.8)
+    d["00_linda_kuncir2"] = qx(hs * 1.4) @ qy(sw * 1.2)
+    d["00_linda_rambut_kanan2"], d["00_linda_rambut_kiri2"] = qy(hs * 0.4), qy(-hs * 0.4)
+    d["00_linda_tas1"], d["00_linda_tas2"] = qx(br * 0.5) @ qy(sw * 0.7), qx(br * 0.8) @ qy(sw)
+    locs = {"00_linda_pinggul": (0.0, 0.0, math.sin(ph) * 0.006)}
+    if (blink := max(0.0, 1.0 - abs(t - 0.82) / 0.06)) > 0.01:
+        locs["00_linda_kedip_kiri"] = locs["00_linda_kedip_kanan"] = (0.0, 0.0, -0.011 * blink)
+    return d, locs
 
 
+def eval_gait(t: float, amp_leg: float, amp_knee: float, amp_arm: float, bend: float, lean: float, bob_a: float, bag_a: float):
+    ph = t * 2.0 * math.pi
+    s, c = math.sin(ph), math.cos(ph)
+    d = build_base_arms(1.26 - lean * 0.4, -1.26 + lean * 0.4, bend)
+    hy = s * (0.07 + lean * 0.25)
+    d["00_linda_pinggul"] = qx(lean * 0.55) @ qz(hy) @ qy(c * 0.025)
+    d["00_linda_perut"] = qx(0.03 + lean * 0.7) @ qz(-hy * 0.5)
+    d["00_linda_dada"] = qx(0.04 + lean * 0.85) @ qz(-hy * 1.1)
+    d["00_linda_leher"] = qx(lean * 0.35) @ qz(hy * 0.4)
+    d["00_linda_kepala"] = qx(-0.02 - lean * 0.3 + math.sin(ph * 2.0) * 0.012) @ qz(hy * 0.2)
+    tl, tr = -s * amp_leg, s * amp_leg
+    kl = max(0.0, -c) * amp_knee + max(0.0, s) * (amp_knee * 0.14)
+    kr = max(0.0, c) * amp_knee + max(0.0, -s) * (amp_knee * 0.14)
+    d["00_linda_paha_kiri"], d["00_linda_paha_kanan"] = qx(tl), qx(tr)
+    d["00_linda_betis_kiri"] = qx(kl) @ d["00_linda_paha_kiri"]
+    d["00_linda_betis_kanan"] = qx(kr) @ d["00_linda_paha_kanan"]
+    d["00_linda_kaki_kiri"] = qx(-tl * 0.4 - kl * 0.38) @ d["00_linda_betis_kiri"]
+    d["00_linda_kaki_kanan"] = qx(-tr * 0.4 - kr * 0.38) @ d["00_linda_betis_kanan"]
+    d["00_linda_bisep_kiri"] = qx(s * amp_arm) @ d["00_linda_bisep_kiri"]
+    d["00_linda_trisep_kiri"] = d["00_linda_tangan_kiri"] = qx(s * amp_arm - bend * 0.35) @ d["00_linda_trisep_kiri"]
+    d["00_linda_bisep_kanan"] = qx(-s * amp_arm) @ d["00_linda_bisep_kanan"]
+    d["00_linda_trisep_kanan"] = d["00_linda_tangan_kanan"] = qx(-s * amp_arm - bend * 0.35) @ d["00_linda_trisep_kanan"]
+    d["00_linda_kuncir1"] = qx(bag_a * 1.4 + math.sin(ph * 2.0 - 0.7) * 0.1)
+    d["00_linda_kuncir2"] = qx(bag_a * 1.9 + math.sin(ph * 2.0 - 1.2) * 0.14)
+    d["00_linda_tas1"] = qx(bag_a * 0.6 + s * bag_a) @ qy(c * 0.06)
+    d["00_linda_tas2"] = qx(bag_a + s * bag_a * 1.3) @ qy(c * 0.09)
+    return d, {"00_linda_pinggul": (0.0, 0.0, abs(s) * bob_a - bob_a * 0.45)}
+
+
+def eval_interact(t: float):
+    def sm(a, b, x):
+        u = max(0.0, min(1.0, (x - a) / max(1e-5, b - a)))
+        return u * u * (3.0 - 2.0 * u)
+    rc = sm(0.0, 0.38, t) * (1.0 - sm(0.48, 0.85, t))
+    eq = sm(0.38, 0.65, t) * (1.0 - sm(0.75, 1.0, t))
+    d, ln = build_base_arms(1.24, -1.24, 0.22), 0.28 * rc + 0.06 * eq
+    d["00_linda_pinggul"] = qx(ln * 0.25) @ qz(-0.18 * rc)
+    d["00_linda_perut"] = qx(ln * 0.55) @ qz(-0.12 * rc)
+    d["00_linda_dada"] = qx(ln) @ qz(-0.15 * rc + 0.10 * eq)
+    d["00_linda_kepala"] = qx(0.22 * rc + 0.15 * eq)
+    d["00_linda_paha_kiri"], d["00_linda_paha_kanan"] = qx(-0.18 * rc), qx(-0.10 * rc)
+    d["00_linda_betis_kiri"] = qx(0.32 * rc) @ d["00_linda_paha_kiri"]
+    d["00_linda_betis_kanan"] = qx(0.22 * rc) @ d["00_linda_paha_kanan"]
+    d["00_linda_bisep_kanan"] = qx(-1.05 * rc - 0.65 * eq) @ qy(0.18 * eq) @ d["00_linda_bisep_kanan"]
+    d["00_linda_trisep_kanan"] = d["00_linda_tangan_kanan"] = qx(-0.20 * rc - 0.85 * eq) @ d["00_linda_bisep_kanan"]
+    d["00_linda_bisep_kiri"] = qx(-0.70 * eq) @ qy(-0.20 * eq) @ d["00_linda_bisep_kiri"]
+    d["00_linda_trisep_kiri"] = d["00_linda_tangan_kiri"] = qx(-0.90 * eq) @ d["00_linda_bisep_kiri"]
+    return d, {"00_linda_pinggul": (0.0, 0.0, -0.07 * rc)}
 def make_linda_anims(arm_obj, rest_rots: dict) -> list:
-    def eval_idle(t: float):
-        ph = t * 2.0 * math.pi
-        d = build_base_arms(1.24, -1.24, 0.22)
-        br, sw = math.sin(ph) * 0.018, math.sin(ph * 0.5) * 0.012
-        d["00_linda_perut"] = qx(br * 0.4) @ qy(sw * 0.5)
-        d["00_linda_dada"] = qx(br) @ qy(sw)
-        d["00_linda_leher"] = qx(-br * 0.3) @ qz(math.sin(ph) * 0.025)
-        d["00_linda_kepala"] = qx(math.sin(ph - 0.4) * 0.02) @ qz(math.sin(ph * 0.5) * 0.04)
-        hs = math.sin(ph - 0.8) * 0.035
-        d["00_linda_kuncir1"] = qx(hs) @ qy(sw * 0.8)
-        d["00_linda_kuncir2"] = qx(hs * 1.4) @ qy(sw * 1.2)
-        d["00_linda_rambut_kanan2"], d["00_linda_rambut_kiri2"] = qy(hs * 0.4), qy(-hs * 0.4)
-        d["00_linda_tas1"] = qx(br * 0.5) @ qy(sw * 0.7)
-        d["00_linda_tas2"] = qx(br * 0.8) @ qy(sw)
-        locs = {"00_linda_pinggul": (0.0, 0.0, math.sin(ph) * 0.006)}
-        blink = max(0.0, 1.0 - abs(t - 0.82) / 0.06)
-        if blink > 0.01:
-            locs["00_linda_kedip_kiri"] = locs["00_linda_kedip_kanan"] = (0.0, 0.0, -0.011 * blink)
-        propagate_idle_fingers(d)
-        return d, locs
-
-    def eval_walk(t: float):
-        ph = t * 2.0 * math.pi
-        s, c = math.sin(ph), math.cos(ph)
-        d = build_base_arms(1.26, -1.26, 0.28)
-        hy = s * 0.07
-        d["00_linda_pinggul"] = qz(hy) @ qy(c * 0.025)
-        d["00_linda_perut"] = qx(0.03) @ qz(-hy * 0.5)
-        d["00_linda_dada"] = qx(0.04) @ qz(-hy * 1.1)
-        d["00_linda_leher"] = qz(hy * 0.4)
-        d["00_linda_kepala"] = qx(-0.02 + math.sin(ph * 2.0) * 0.012) @ qz(hy * 0.2)
-        tl, tr = -s * 0.42, s * 0.42
-        kl = max(0.0, -c) * 0.62 + max(0.0, s) * 0.08
-        kr = max(0.0, c) * 0.62 + max(0.0, -s) * 0.08
-        d["00_linda_paha_kiri"], d["00_linda_paha_kanan"] = qx(tl), qx(tr)
-        d["00_linda_betis_kiri"] = qx(kl) @ d["00_linda_paha_kiri"]
-        d["00_linda_betis_kanan"] = qx(kr) @ d["00_linda_paha_kanan"]
-        d["00_linda_kaki_kiri"] = qx(-tl * 0.45 - kl * 0.4) @ d["00_linda_betis_kiri"]
-        d["00_linda_kaki_kanan"] = qx(-tr * 0.45 - kr * 0.4) @ d["00_linda_betis_kanan"]
-        d["00_linda_bisep_kiri"] = qx(s * 0.30) @ d["00_linda_bisep_kiri"]
-        d["00_linda_trisep_kiri"] = d["00_linda_tangan_kiri"] = qx(s * 0.30 - 0.14) @ d["00_linda_trisep_kiri"]
-        d["00_linda_bisep_kanan"] = qx(-s * 0.30) @ d["00_linda_bisep_kanan"]
-        d["00_linda_trisep_kanan"] = d["00_linda_tangan_kanan"] = qx(-s * 0.30 - 0.14) @ d["00_linda_trisep_kanan"]
-        d["00_linda_kuncir1"] = qx(0.08 + math.sin(ph * 2.0 - 0.7) * 0.08)
-        d["00_linda_kuncir2"] = qx(0.10 + math.sin(ph * 2.0 - 1.2) * 0.12)
-        d["00_linda_tas1"] = qx(0.03 + s * 0.06) @ qy(c * 0.05)
-        d["00_linda_tas2"] = qx(0.05 + s * 0.09) @ qy(c * 0.07)
-        propagate_idle_fingers(d)
-        return d, {"00_linda_pinggul": (0.0, 0.0, -abs(s) * 0.028 + 0.014)}
-    def eval_run(t: float):
-        ph = t * 2.0 * math.pi
-        s, c = math.sin(ph), math.cos(ph)
-        d = build_base_arms(1.18, -1.18, 0.92)
-        hy = s * 0.12
-        d["00_linda_pinggul"] = qx(0.12) @ qz(hy)
-        d["00_linda_perut"] = qx(0.18) @ qz(-hy * 0.6)
-        d["00_linda_dada"] = qx(0.22) @ qz(-hy * 1.2)
-        d["00_linda_leher"] = qx(0.08) @ qz(hy * 0.4)
-        d["00_linda_kepala"] = qx(-0.08) @ qz(hy * 0.2)
-        tl, tr = -s * 0.74, s * 0.74
-        kl = max(0.0, -c) * 1.15 + max(0.0, s) * 0.18
-        kr = max(0.0, c) * 1.15 + max(0.0, -s) * 0.18
-        d["00_linda_paha_kiri"], d["00_linda_paha_kanan"] = qx(tl), qx(tr)
-        d["00_linda_betis_kiri"] = qx(kl) @ d["00_linda_paha_kiri"]
-        d["00_linda_betis_kanan"] = qx(kr) @ d["00_linda_paha_kanan"]
-        d["00_linda_kaki_kiri"] = qx(-tl * 0.35 - kl * 0.35) @ d["00_linda_betis_kiri"]
-        d["00_linda_kaki_kanan"] = qx(-tr * 0.35 - kr * 0.35) @ d["00_linda_betis_kanan"]
-        d["00_linda_bisep_kiri"] = qx(s * 0.62) @ d["00_linda_bisep_kiri"]
-        d["00_linda_trisep_kiri"] = d["00_linda_tangan_kiri"] = qx(s * 0.62 - 0.35) @ d["00_linda_trisep_kiri"]
-        d["00_linda_bisep_kanan"] = qx(-s * 0.62) @ d["00_linda_bisep_kanan"]
-        d["00_linda_trisep_kanan"] = d["00_linda_tangan_kanan"] = qx(-s * 0.62 - 0.35) @ d["00_linda_trisep_kanan"]
-        d["00_linda_kuncir1"] = qx(0.32 + math.sin(ph * 2.0 - 0.6) * 0.14)
-        d["00_linda_kuncir2"] = qx(0.42 + math.sin(ph * 2.0 - 1.1) * 0.18)
-        d["00_linda_tas1"] = qx(0.14 + s * 0.12) @ qy(c * 0.08)
-        d["00_linda_tas2"] = qx(0.22 + s * 0.16) @ qy(c * 0.12)
-        propagate_idle_fingers(d)
-        return d, {"00_linda_pinggul": (0.0, 0.0, abs(s) * 0.055 - 0.025)}
-
-    def eval_interact(t: float):
-        def sm(a, b, x):
-            u = max(0.0, min(1.0, (x - a) / max(1e-5, b - a)))
-            return u * u * (3.0 - 2.0 * u)
-        rc = sm(0.0, 0.38, t) * (1.0 - sm(0.48, 0.85, t))
-        eq = sm(0.38, 0.65, t) * (1.0 - sm(0.75, 1.0, t))
-        d = build_base_arms(1.24, -1.24, 0.22)
-        ln = 0.28 * rc + 0.06 * eq
-        d["00_linda_pinggul"] = qx(ln * 0.25) @ qz(-0.18 * rc)
-        d["00_linda_perut"] = qx(ln * 0.55) @ qz(-0.12 * rc)
-        d["00_linda_dada"] = qx(ln) @ qz(-0.15 * rc + 0.10 * eq)
-        d["00_linda_kepala"] = qx(0.22 * rc + 0.15 * eq)
-        d["00_linda_paha_kiri"], d["00_linda_paha_kanan"] = qx(-0.18 * rc), qx(-0.10 * rc)
-        d["00_linda_betis_kiri"] = qx(0.32 * rc) @ d["00_linda_paha_kiri"]
-        d["00_linda_betis_kanan"] = qx(0.22 * rc) @ d["00_linda_paha_kanan"]
-        d["00_linda_bisep_kanan"] = qx(-1.05 * rc - 0.65 * eq) @ qy(0.18 * eq) @ d["00_linda_bisep_kanan"]
-        d["00_linda_trisep_kanan"] = d["00_linda_tangan_kanan"] = qx(-0.20 * rc - 0.85 * eq) @ d["00_linda_bisep_kanan"]
-        d["00_linda_bisep_kiri"] = qx(-0.70 * eq) @ qy(-0.20 * eq) @ d["00_linda_bisep_kiri"]
-        d["00_linda_trisep_kiri"] = d["00_linda_tangan_kiri"] = qx(-0.90 * eq) @ d["00_linda_bisep_kiri"]
-        propagate_idle_fingers(d)
-        return d, {"00_linda_pinggul": (0.0, 0.0, -0.07 * rc)}
-
+    walk_fn = lambda t: eval_gait(t, 0.42, 0.62, 0.30, 0.28, 0.0, -0.028, 0.06)
+    run_fn = lambda t: eval_gait(t, 0.74, 1.15, 0.62, 0.92, 0.22, 0.055, 0.14)
     anims = [
         make_pose_action(arm_obj, rest_rots, "Idle", 58, eval_idle),
-        make_pose_action(arm_obj, rest_rots, "Walk", 25, eval_walk),
-        make_pose_action(arm_obj, rest_rots, "Run", 17, eval_run),
+        make_pose_action(arm_obj, rest_rots, "Walk", 25, walk_fn),
+        make_pose_action(arm_obj, rest_rots, "Run", 17, run_fn),
         make_pose_action(arm_obj, rest_rots, "Interact", 34, eval_interact),
     ]
     for pb in arm_obj.pose.bones:
         pb.rotation_quaternion, pb.location = (1, 0, 0, 0), (0, 0, 0)
     return anims
+
+
+def join_eyes_and_teeth(face_obj, log: list):
+    rigid_pairs = (
+        ("Linda_Eye_R", "00_linda_kepala"),
+        ("Linda_Eye_L", "00_linda_kepala"),
+        ("Linda_Teeth_Upper", "00_linda_kepala"),
+        ("Linda_Teeth_Lower", "00_linda_rahang"),
+    )
+    to_join = []
+    for en, tb in rigid_pairs:
+        if eo := bpy.data.objects.get(en):
+            add_rigid_vg(eo, tb)
+            eo.hide_viewport = False
+            eo.hide_set(False)
+            to_join.append(eo)
+    if face_obj and to_join:
+        face_obj.hide_viewport = False
+        face_obj.hide_set(False)
+        uv_n = face_obj.data.uv_layers[0].name if face_obj.data.uv_layers else "UVMap"
+        for eo in to_join:
+            if eo.data.uv_layers:
+                eo.data.uv_layers[0].name = uv_n
+        bpy.ops.object.select_all(action="DESELECT")
+        face_obj.select_set(True)
+        for eo in to_join:
+            eo.select_set(True)
+        bpy.context.view_layer.objects.active = face_obj
+        bpy.ops.object.join()
+        log.append(f"  Joined {len(to_join)} eye/teeth meshes into Linda_Face")
 def build_linda_armature(kept_objs: list, log: list):
     vg_stats = collect_vg_stats([o for o in kept_objs if o.vertex_groups])
     log.append(f"  Active VGroups: {len(vg_stats)} / {len(LINDA_PARENT_MAP)}")
-    zero = [b for b in LINDA_PARENT_MAP if b not in vg_stats]
-    if zero:
+    if zero := [b for b in LINDA_PARENT_MAP if b not in vg_stats]:
         log.append(f"  [WARN] Empty VGroups: {zero}")
     heads = {}
     for bn, pn in LINDA_PARENT_MAP.items():
@@ -467,7 +451,7 @@ def build_linda_armature(kept_objs: list, log: list):
             else:
                 heads[bn] = heads.get(pn, Vector((0.0, 0.0, 1.0))) + Vector((0.0, 0.0, 0.03))
     face_obj = bpy.data.objects.get("Linda_Face")
-    head_top_z = world_bbox_blender(face_obj)[1].z if face_obj else 1.745
+    head_top_z = world_bbox(face_obj)[1].z if face_obj else 1.745
     arm_data = bpy.data.armatures.new("Linda_Armature_Data")
     arm_obj = bpy.data.objects.new("Linda_Armature", arm_data)
     bpy.context.scene.collection.objects.link(arm_obj)
@@ -497,9 +481,8 @@ def build_linda_armature(kept_objs: list, log: list):
         if eb[bn].length > 1e-5:
             eb[bn].align_roll(Vector((0, -1, 0)) if abs(eb[bn].z_axis.y) < 0.99 else Vector((1, 0, 0)))
     bpy.ops.object.mode_set(mode="OBJECT")
-    for en, tb in (("Linda_Eye_R", "00_linda_kepala"), ("Linda_Eye_L", "00_linda_kepala"), ("Linda_Teeth_Upper", "00_linda_kepala"), ("Linda_Teeth_Lower", "00_linda_rahang")):
-        if eo := bpy.data.objects.get(en):
-            add_rigid_vg(eo, tb)
+    join_eyes_and_teeth(face_obj, log)
+    kept_objs[:] = [o for o in bpy.data.objects if o.type == "MESH"]
     for o in kept_objs:
         mw = o.matrix_world.copy()
         o.parent, o.matrix_world = arm_obj, mw
@@ -529,21 +512,18 @@ def process_linda(blend_path: Path, built_dir: Path, log: list) -> dict:
         o.select_set(True)
     bpy.context.view_layer.objects.active = kept[0]
     bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
-    for rn in ("00_linda_3rd_rambut_a.png", "00_linda_3rd_rambut_rgb.png"):
-        if rim := bpy.data.images.get(rn):
-            log.append(f"  Img {rn}: {list(rim.size)}, {png_has_alpha_stats(rim)}")
     for mat in bpy.data.materials:
         if mat.name == "00_linda_3rd_rambut_a":
             log.append(f"  Mat {mat.name}: MASK ({wrap_alpha_mask(mat, 0.35)})")
         else:
             force_opaque(mat, double_sided=(mat.name == "00_linda_3rd_kostum_seragam_a"))
     tmp_dir = Path("/tmp/linda_tex_scaled")
-    for im in bpy.data.images:
+    for im in sorted(used_images(kept), key=lambda x: x.name):
         if im.source == "FILE" and im.size[0] > 0:
             if im.name == "19_mata_n.png":
-                log.append("  Tex " + downscale_image_safe(im, 256, tmp_dir))
+                log.append("  Tex " + downscale_image_pil(im, 256, tmp_dir))
             elif im.name.endswith("_n.png") and max(im.size[0], im.size[1]) > 512:
-                log.append("  Tex " + downscale_image_safe(im, 512, tmp_dir))
+                log.append("  Tex " + downscale_image_pil(im, 512, tmp_dir))
     arm_obj, head_top_z = build_linda_armature(kept, log)
     for jn in ("00_linda_pinggul", "00_linda_dada", "00_linda_kepala", "00_linda_bahu_kiri", "00_linda_paha_kiri", "00_linda_tas1"):
         if jn in arm_obj.data.bones:
@@ -558,13 +538,11 @@ def process_linda(blend_path: Path, built_dir: Path, log: list) -> dict:
         o.select_set(True)
     bpy.context.view_layer.objects.active = arm_obj
     out_glb = built_dir / "linda_seragam.glb"
-    kw = filter_gltf_kwargs({
-        "filepath": str(out_glb), "export_format": "GLB", "use_selection": True, "export_yup": True,
-        "export_apply": False, "export_texcoords": True, "export_normals": True, "export_skins": True,
-        "export_all_influences": False, "export_materials": "EXPORT", "export_animations": True,
-        "export_animation_mode": "NLA_TRACKS", "export_nla_strips": True, "export_def_bones": False, "export_force_sampling": True,
-    })
-    bpy.ops.export_scene.gltf(**kw)
+    export_glb(
+        out_glb, use_selection=True, export_skins=True, export_all_influences=False,
+        export_animations=True, export_animation_mode="NLA_TRACKS",
+        export_nla_strips=True, export_def_bones=False, export_force_sampling=True,
+    )
     log.append(f"  Exported {out_glb.name}: {out_glb.stat().st_size / (1024 * 1024):.2f} MB")
     return {
         "file": out_glb.name, "height_m": round(head_top_z, 4), "facing_gltf": "+Z",
@@ -594,6 +572,22 @@ def merge_category(objs: list, merged_name: str, log: list) -> int:
     return len(el) - 1
 
 
+def pick_stage_points(colliders: list, sidewalks: list):
+    def is_free(x, z, r=0.45):
+        return not any(
+            c["min"][1] <= 1.7 and c["max"][1] >= 0.05
+            and x + r > c["min"][0] and x - r < c["max"][0]
+            and z + r > c["min"][2] and z - r < c["max"][2]
+            for c in colliders
+        )
+
+    def floor_y(x, z):
+        return next((ry for x0, z0, x1, z1, ry in sidewalks if x0 <= x <= x1 and z0 <= z <= z1), 0.0)
+
+    spawn = next(([cx, round(floor_y(cx, cz), 3), cz] for cx, cz in ((1.0, 2.5), (0.0, 3.2), (-2.0, 3.0), (2.5, 3.5), (0.0, 5.0)) if is_free(cx, cz, 0.55)), [0.0, 0.0, 3.0])
+    tas_pos = next(([round(tx, 3), round(floor_y(tx, tz), 3), round(tz, 3)] for tx, tz in ((spawn[0] + 1.5, spawn[2] - 0.8), (spawn[0] - 1.6, spawn[2] - 0.6), (spawn[0] + 2.2, spawn[2])) if is_free(tx, tz, 0.35)), [round(spawn[0] + 1.4, 3), spawn[1], round(spawn[2] - 0.8, 3)])
+    hp_pos = [round(tas_pos[0] - 0.45, 3), round(tas_pos[1], 3), round(tas_pos[2] + 0.15, 3)]
+    return spawn, tas_pos, hp_pos
 def process_konbini(scene_glb: Path, built_dir: Path, log: list) -> dict:
     log.append("\n=== 2. PROCESS KONBINI STAGE ===")
     bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -611,7 +605,7 @@ def process_konbini(scene_glb: Path, built_dir: Path, log: list) -> dict:
         o.data.calc_loop_triangles()
         tris_b += len(o.data.loop_triangles)
         cn = o.name[3:] if o.name.startswith("DS_") else o.name
-        mn, mx = world_bbox_blender(o)
+        mn, mx = world_bbox(o)
         all_min = Vector((min(all_min.x, mn.x), min(all_min.y, mn.y), min(all_min.z, mn.z)))
         all_max = Vector((max(all_max.x, mx.x), max(all_max.y, mx.y), max(all_max.z, mx.z)))
         gmin, gmax = bbox_b2g(mn, mx)
@@ -628,11 +622,11 @@ def process_konbini(scene_glb: Path, built_dir: Path, log: list) -> dict:
             mat.use_backface_culling = False
         else:
             force_opaque(mat, double_sided=False)
+    cats = (("MOD_Floor_", "Floor"), ("MOD_Ceiling_", "Ceiling"), ("MOD_Roof_", "Roof"), ("MOD_Wall_", "Wall"), ("PROP_GuardRail_", "GuardRail"))
     buckets = {}
     for o in meshes:
         cn = o.name[3:] if o.name.startswith("DS_") else o.name
-        cat = next((k for p, k in (("MOD_Floor_", "Floor"), ("MOD_Ceiling_", "Ceiling"), ("MOD_Roof_", "Roof"), ("MOD_Wall_", "Wall"), ("PROP_GuardRail_", "GuardRail")) if cn.startswith(p)), None)
-        if cat:
+        if cat := next((k for p, k in cats if cn.startswith(p)), None):
             buckets.setdefault((cat, len(o.data.color_attributes), len(o.data.uv_layers)), []).append(o)
     saved = sum(merge_category(g, f"Merged_{k[0]}_c{k[1]}_u{k[2]}", log) for k, g in sorted(buckets.items()))
     after = [o for o in bpy.data.objects if o.type == "MESH" and o.data]
@@ -642,20 +636,9 @@ def process_konbini(scene_glb: Path, built_dir: Path, log: list) -> dict:
         tris_a += len(o.data.loop_triangles)
     log.append(f"  Meshes: {len(meshes)} -> {len(after)} (saved {saved}), tris: {tris_b:,} -> {tris_a:,}")
     out_glb = built_dir / "konbini_stage.glb"
-    kw = filter_gltf_kwargs({
-        "filepath": str(out_glb), "export_format": "GLB", "use_selection": False,
-        "export_yup": True, "export_apply": False, "export_texcoords": True,
-        "export_normals": True, "export_materials": "EXPORT", "export_animations": False,
-    })
-    bpy.ops.export_scene.gltf(**kw)
+    export_glb(out_glb, use_selection=False)
     log.append(f"  Exported {out_glb.name}: {out_glb.stat().st_size / (1024 * 1024):.2f} MB")
-    def is_free(x, z, r=0.45):
-        return not any(c["min"][1] <= 1.7 and c["max"][1] >= 0.05 and x + r > c["min"][0] and x - r < c["max"][0] and z + r > c["min"][2] and z - r < c["max"][2] for c in colliders)
-    def floor_y(x, z):
-        return next((ry for x0, z0, x1, z1, ry in sidewalks if x0 <= x <= x1 and z0 <= z <= z1), 0.0)
-    spawn = next(([cx, round(floor_y(cx, cz), 3), cz] for cx, cz in ((1.0, 2.5), (0.0, 3.2), (-2.0, 3.0), (2.5, 3.5), (0.0, 5.0)) if is_free(cx, cz, 0.55)), [0.0, 0.0, 3.0])
-    tas_pos = next(([round(tx, 3), round(floor_y(tx, tz), 3), round(tz, 3)] for tx, tz in ((spawn[0] + 1.5, spawn[2] - 0.8), (spawn[0] - 1.6, spawn[2] - 0.6), (spawn[0] + 2.2, spawn[2])) if is_free(tx, tz, 0.35)), [round(spawn[0] + 1.4, 3), spawn[1], round(spawn[2] - 0.8, 3)])
-    hp_pos = [round(tas_pos[0] - 0.45, 3), round(tas_pos[1], 3), round(tas_pos[2] + 0.15, 3)]
+    spawn, tas_pos, hp_pos = pick_stage_points(colliders, sidewalks)
     gmin_w, gmax_w = bbox_b2g(all_min, all_max)
     return {
         "file": out_glb.name, "world_bbox_gltf": {"min": gmin_w, "max": gmax_w},
@@ -663,8 +646,6 @@ def process_konbini(scene_glb: Path, built_dir: Path, log: list) -> dict:
         "spawn_point_gltf": spawn, "pickup_tas_pos_gltf": tas_pos, "pickup_hp_pos_gltf": hp_pos,
         "doors": doors, "colliders": colliders, "sidewalk_rects": sidewalks,
     }
-
-
 def main():
     args = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else sys.argv[1:]
     extract_root, built_dir, report_txt = Path(args[0]), Path(args[1]), Path(args[2])
