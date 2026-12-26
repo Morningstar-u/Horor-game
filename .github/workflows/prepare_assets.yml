@@ -10,15 +10,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Check Python syntax
+        run: mkdir -p reports && python3 -m py_compile tools/prepare_assets.py > reports/syntax_log.txt 2>&1
       - name: Install tools (7z, Blender)
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends p7zip-full blender
-          blender --version
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends p7zip-full blender
       - name: Extract raw archives
         run: |
-          rm -rf /tmp/assets_extracted assets/built reports
-          mkdir -p /tmp/assets_extracted assets/built reports
+          rm -rf /tmp/assets_extracted assets/built
+          mkdir -p /tmp/assets_extracted assets/built
           shopt -s nullglob
           for f in assets/raw/*; do
             case "$f" in
@@ -29,9 +28,8 @@ jobs:
             mkdir -p "/tmp/assets_extracted/$stem"
             7z x -y -o"/tmp/assets_extracted/$stem" "$f" > /dev/null
           done
-
       - name: Run asset prep & rigging pipeline
-        run: blender --background --python tools/prepare_assets.py -- /tmp/assets_extracted assets/built reports/prep_report.txt
+        run: blender --background --python-exit-code 1 --python tools/prepare_assets.py -- /tmp/assets_extracted assets/built reports/prep_report.txt > reports/blender_log.txt 2>&1
       - name: Verify exported GLBs
         run: |
           python3 tools/inspect_glb.py assets/built reports/built_glb_report.json reports/built_verify.md
@@ -39,29 +37,33 @@ jobs:
           import json
           from pathlib import Path
           data = json.loads(Path("reports/built_glb_report.json").read_text(encoding="utf-8"))
+          assert data, "assets/built kosong!"
           print("\n=== 4. VERIFIED EXPORTED GLBs ===")
           for r in data:
               c = r["counts"]
-              na = [f"{m['name']}({m['alphaMode']},ds={m['doubleSided']})" for m in r["materials"] if m["alphaMode"] != "OPAQUE" or m["doubleSided"]]
-              an = [f"{a['name']}({a['duration_sec']}s,{a['channel_count']}ch)" for a in r["animations"]]
-              sk = [f"{s['name']}({s['joint_count']}j)" for s in r["skins"]]
-              print(f"\n[{r['file']}] {r['size_mb']} MB | {c['triangles']:,} tris | {c['nodes']} nodes | {c['images']} imgs")
-              print(f"  skins: {sk}\n  anims: {an}\n  non-opaque/ds ({len(na)}): {na[:20]}")
+              sk = [s["name"] + "(" + str(s["joint_count"]) + "j)" for s in r["skins"]]
+              an = [a["name"] + "(" + str(a["duration_sec"]) + "s)" for a in r["animations"]]
+              print(f"[{r['file']}] {r['size_mb']} MB | {c['triangles']:,} tris | {c['nodes']} nodes | skins={sk} | anims={an}")
           PY
-      - name: Publish text summary
+      - name: Publish full summary
+        if: always()
         run: |
-          { echo "## Built Assets Report"; echo ""; echo '```text'; cat reports/prep_report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-      - name: Commit assets/built to repository
+          {
+            echo "## Diagnostic / Built Assets Report"
+            echo '```text'
+            if [ -s reports/syntax_log.txt ]; then echo "=== SYNTAX ERROR ==="; cat reports/syntax_log.txt; fi
+            if [ -s reports/prep_report.txt ]; then cat reports/prep_report.txt; fi
+            if [ ! -s reports/prep_report.txt ] && [ -s reports/blender_log.txt ]; then echo "=== BLENDER LOG ==="; tail -n 80 reports/blender_log.txt; fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Commit assets/built
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add assets/built
           git diff --cached --quiet || (git commit -m "chore: generate built GLBs and manifests" && git push)
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: built-game-assets
-          path: |
-            assets/built/
-            reports/prep_report.txt
-            reports/built_glb_report.json
-          retention-days: 14
+          path: reports/
